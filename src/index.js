@@ -155,10 +155,11 @@ export default {
       const body = ccMatch ? (ccMatch[1] || "") : rawText;
       if (!body.trim()) return new Response("OK");
 
+      // Prefer the Telegram display name (first/last name), not the @username.
       const sender = cleanText(
-        message.from?.username
-          ? message.from.username
-          : [message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") || "Telegram",
+        [message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") ||
+        message.from?.username ||
+        "Telegram",
       );
       const outgoing = cleanText(`${sender}: ${body}`);
 
