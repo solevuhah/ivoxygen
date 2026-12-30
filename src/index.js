@@ -333,10 +333,10 @@ export class IrcBridge extends DurableObject {
       return;
     }
 
-    const cap = line.match(/\\sCAP\\s+\\S+\\s+(LS|ACK|NAK)\\s+(?:\\*\\s+)?:(.*)$/i);
+    const cap = line.match(/\sCAP\s+\S+\s+(LS|ACK|NAK)\s+(?:\*\s+)?:(.*)$/i);
     if (cap) {
       const command = cap[1].toUpperCase();
-      const capabilities = cap[2].trim().split(/\\s+/).map((item) => item.split("=")[0].toLowerCase());
+      const capabilities = cap[2].trim().split(/\s+/).map((item) => item.split("=")[0].toLowerCase());
       if (command === "LS") {
         if (!capabilities.includes("sasl")) {
           this.saslState = "failed";
@@ -363,11 +363,11 @@ export class IrcBridge extends DurableObject {
       }
     }
 
-    if (/\\sAUTHENTICATE\\s+\\+$/i.test(line)) {
+    if (/\sAUTHENTICATE\s+\+$/i.test(line)) {
       if (this.saslState !== "waiting-challenge") return;
       const account = cleanText(this.env.IRC_SASL_ACCOUNT || IRC.nick);
       const password = String(this.env.IRC_SASL_PASSWORD || "");
-      const bytes = encoder.encode(`${account}\\0${account}\\0${password}`);
+      const bytes = encoder.encode(`${account}\0${account}\0${password}`);
       let binary = "";
       for (const byte of bytes) binary += String.fromCharCode(byte);
       const encoded = btoa(binary);
@@ -381,7 +381,7 @@ export class IrcBridge extends DurableObject {
       return;
     }
 
-    const saslSuccess = line.match(/^:\\S+\\s+903\\s/);
+    const saslSuccess = line.match(/^:\S+\s+903\s/);
     if (saslSuccess) {
       this.saslState = "success";
       this.statusText = "SASL-аутентификация успешна";
@@ -389,14 +389,14 @@ export class IrcBridge extends DurableObject {
       return;
     }
 
-    const saslFailure = line.match(/^:\\S+\\s+(904|905|906|907)\\s/);
+    const saslFailure = line.match(/^:\S+\s+(904|905|906|907)\s/);
     if (saslFailure) {
       this.saslState = "failed";
       this.statusText = `SASL-аутентификация не прошла (код ${saslFailure[1]}). Проверь имя аккаунта и секрет IRC_SASL_PASSWORD.`;
       return;
     }
 
-    const welcome = line.match(/^:\\S+\\s+001\\s+/);
+    const welcome = line.match(/^:\S+\s+001\s+/);
     if (welcome) {
       if (this.saslState !== "success") {
         this.statusText = "IRC welcome получен, но SASL не подтверждён; вход в канал отменён";
