@@ -223,6 +223,7 @@ export class IrcBridge extends DurableObject {
     this.lastSentAt = 0;
     this.generation = 0;
     this.statusText = "Ожидание запуска";
+    this.lastIrcLine = null;
   }
 
   async status() {
@@ -231,6 +232,7 @@ export class IrcBridge extends DurableObject {
       channel: IRC.channel,
       nick: IRC.nick,
       status: this.statusText,
+      last_server_message: this.lastIrcLine,
       connected: Boolean(this.socket && this.writer),
     };
   }
@@ -297,6 +299,8 @@ export class IrcBridge extends DurableObject {
         while ((newline = buffer.indexOf("\n")) !== -1) {
           const line = buffer.slice(0, newline).replace(/\r$/, "");
           buffer = buffer.slice(newline + 1);
+          this.lastIrcLine = line.slice(0, 300);
+          console.log("IRC server:", this.lastIrcLine);
           await this.handleIrcLine(line);
         }
       }
