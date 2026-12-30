@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const IRC = {
   host: "irc.libera.chat",
-  port: 6667,
+  port: 6697,
   channel: "#629278487",
   nick: "ivoxygen",
   reconnectMs: 15_000,
@@ -224,6 +224,7 @@ export class IrcBridge extends DurableObject {
     this.generation = 0;
     this.statusText = "Ожидание запуска";
     this.lastIrcLine = null;
+    this.saslState = "idle";
   }
 
   async status() {
@@ -233,6 +234,7 @@ export class IrcBridge extends DurableObject {
       nick: IRC.nick,
       status: this.statusText,
       last_server_message: this.lastIrcLine,
+      sasl_authenticated: this.saslState === "success",
       connected: Boolean(this.socket && this.writer),
     };
   }
@@ -251,9 +253,10 @@ export class IrcBridge extends DurableObject {
     this.statusText = "Подключение к IRC…";
 
     try {
+      this.saslState = "waiting-cap";
       const socket = connect(
         { hostname: IRC.host, port: IRC.port },
-        { secureTransport: "off", allowHalfOpen: false },
+        { secureTransport: "on", allowHalfOpen: false },
       );
       await socket.opened;
       if (generation !== this.generation || !this.running) {
@@ -265,9 +268,10 @@ export class IrcBridge extends DurableObject {
       this.writer = socket.writable.getWriter();
       this.reader = socket.readable.getReader();
 
+      await this.writeRaw("CAP LS 302");
       await this.writeRaw(`NICK ${IRC.nick}`);
       await this.writeRaw(`USER ${IRC.nick} 0 * :Telegram IRC bridge`);
-      this.statusText = "TCP подключён, ожидается IRC welcome";
+      this.statusText = "TLS подключён, выполняется SASL-аутентификация";
       await this.ctx.storage.setAlarm(Date.now() + IRC.rotateMs);
 
       this.ctx.waitUntil(this.readLoop(socket, this.reader, generation));
@@ -313,7 +317,8 @@ export class IrcBridge extends DurableObject {
         this.writer = null;
         this.reader = null;
         if (this.running && !this.statusText.startsWith("IRC закрыл TCP-соединение") &&
-            !this.statusText.startsWith("Соединение потеряно:")) {
+            !this.statusText.startsWith("Соединение потеряно:") &&
+            !this.statusText.startsWith("SASL-аутентификация")) {
           this.statusText = "IRC-соединение закрыто; выполняется переподключение";
         }
         try { await socket.close(); } catch {}
@@ -328,9 +333,76 @@ export class IrcBridge extends DurableObject {
       return;
     }
 
-    const welcome = line.match(/^:\S+\s+001\s+/);
+    const cap = line.match(/\\sCAP\\s+\\S+\\s+(LS|ACK|NAK)\\s+(?:\\*\\s+)?:(.*)$/i);
+    if (cap) {
+      const command = cap[1].toUpperCase();
+      const capabilities = cap[2].trim().split(/\\s+/).map((item) => item.split("=")[0].toLowerCase());
+      if (command === "LS") {
+        if (!capabilities.includes("sasl")) {
+          this.saslState = "failed";
+          this.statusText = "SASL-аутентификация невозможна: сервер не предложил SASL";
+          return;
+        }
+        await this.writeRaw("CAP REQ :sasl");
+        return;
+      }
+      if (command === "ACK" && capabilities.includes("sasl")) {
+        if (!this.env.IRC_SASL_PASSWORD) {
+          this.saslState = "failed";
+          this.statusText = "SASL-аутентификация: добавь секрет IRC_SASL_PASSWORD в Cloudflare";
+          return;
+        }
+        this.saslState = "waiting-challenge";
+        await this.writeRaw("AUTHENTICATE PLAIN");
+        return;
+      }
+      if (command === "NAK") {
+        this.saslState = "failed";
+        this.statusText = "SASL-аутентификация: сервер отклонил запрос SASL";
+        return;
+      }
+    }
+
+    if (/\\sAUTHENTICATE\\s+\\+$/i.test(line)) {
+      if (this.saslState !== "waiting-challenge") return;
+      const account = cleanText(this.env.IRC_SASL_ACCOUNT || IRC.nick);
+      const password = String(this.env.IRC_SASL_PASSWORD || "");
+      const bytes = encoder.encode(`${account}\\0${account}\\0${password}`);
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      const encoded = btoa(binary);
+      for (let offset = 0; offset < encoded.length; offset += 400) {
+        await this.writeRaw(`AUTHENTICATE ${encoded.slice(offset, offset + 400)}`);
+      }
+      if (encoded.length > 0 && encoded.length % 400 === 0) {
+        await this.writeRaw("AUTHENTICATE +");
+      }
+      this.saslState = "authenticating";
+      return;
+    }
+
+    const saslSuccess = line.match(/^:\\S+\\s+903\\s/);
+    if (saslSuccess) {
+      this.saslState = "success";
+      this.statusText = "SASL-аутентификация успешна";
+      await this.writeRaw("CAP END");
+      return;
+    }
+
+    const saslFailure = line.match(/^:\\S+\\s+(904|905|906|907)\\s/);
+    if (saslFailure) {
+      this.saslState = "failed";
+      this.statusText = `SASL-аутентификация не прошла (код ${saslFailure[1]}). Проверь имя аккаунта и секрет IRC_SASL_PASSWORD.`;
+      return;
+    }
+
+    const welcome = line.match(/^:\\S+\\s+001\\s+/);
     if (welcome) {
-      this.statusText = "Подключено к IRC";
+      if (this.saslState !== "success") {
+        this.statusText = "IRC welcome получен, но SASL не подтверждён; вход в канал отменён";
+        return;
+      }
+      this.statusText = "Подключено к IRC (TLS + SASL)";
       await this.writeRaw(`JOIN ${IRC.channel}`);
       return;
     }
