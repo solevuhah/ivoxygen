@@ -377,14 +377,14 @@ export class IrcBridge extends DurableObject {
         console.error("SASL: password secret is missing");
         return;
       }
-      const bytes = encoder.encode(\`\${account}\0\${account}\0\${password}\`);
+      const bytes = encoder.encode(`${account}\0${account}\0${password}`);
       let binary = "";
       for (const byte of bytes) binary += String.fromCharCode(byte);
       const encoded = btoa(binary);
       console.log("SASL: sending PLAIN response; encoded length:", encoded.length);
       try {
         for (let offset = 0; offset < encoded.length; offset += 400) {
-          await this.writeRaw(\`AUTHENTICATE \${encoded.slice(offset, offset + 400)}\`);
+          await this.writeRaw(`AUTHENTICATE ${encoded.slice(offset, offset + 400)}`);
         }
         if (encoded.length > 0 && encoded.length % 400 === 0) {
           await this.writeRaw("AUTHENTICATE +");
