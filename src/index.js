@@ -364,20 +364,39 @@ export class IrcBridge extends DurableObject {
     }
 
     if (/\sAUTHENTICATE\s+\+$/i.test(line)) {
-      if (this.saslState !== "waiting-challenge") return;
+      console.log("SASL: challenge received; state:", this.saslState);
+      if (this.saslState !== "waiting-challenge") {
+        console.log("SASL: challenge ignored because state is not waiting-challenge");
+        return;
+      }
       const account = cleanText(this.env.IRC_SASL_ACCOUNT || IRC.nick);
       const password = String(this.env.IRC_SASL_PASSWORD || "");
-      const bytes = encoder.encode(`${account}\0${account}\0${password}`);
+      if (!password) {
+        this.saslState = "failed";
+        this.statusText = "SASL-аутентификация: отсутствует IRC_SASL_PASSWORD";
+        console.error("SASL: password secret is missing");
+        return;
+      }
+      const bytes = encoder.encode(\`\${account}\0\${account}\0\${password}\`);
       let binary = "";
       for (const byte of bytes) binary += String.fromCharCode(byte);
       const encoded = btoa(binary);
-      for (let offset = 0; offset < encoded.length; offset += 400) {
-        await this.writeRaw(`AUTHENTICATE ${encoded.slice(offset, offset + 400)}`);
+      console.log("SASL: sending PLAIN response; encoded length:", encoded.length);
+      try {
+        for (let offset = 0; offset < encoded.length; offset += 400) {
+          await this.writeRaw(\`AUTHENTICATE \${encoded.slice(offset, offset + 400)}\`);
+        }
+        if (encoded.length > 0 && encoded.length % 400 === 0) {
+          await this.writeRaw("AUTHENTICATE +");
+        }
+        this.saslState = "authenticating";
+        console.log("SASL: PLAIN response written to IRC socket");
+      } catch (error) {
+        this.saslState = "failed";
+        this.statusText = "SASL: не удалось отправить ответ в IRC";
+        console.error("SASL: failed to write PLAIN response:", String(error));
+        throw error;
       }
-      if (encoded.length > 0 && encoded.length % 400 === 0) {
-        await this.writeRaw("AUTHENTICATE +");
-      }
-      this.saslState = "authenticating";
       return;
     }
 
