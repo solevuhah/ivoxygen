@@ -363,7 +363,7 @@ export class IrcBridge extends DurableObject {
       }
     }
 
-    if (/\sAUTHENTICATE\s+\+$/i.test(line)) {
+    if (/^(?::\S+\s+)?AUTHENTICATE\s+\+$/i.test(line)) {
       console.log("SASL: challenge received; state:", this.saslState);
       if (this.saslState !== "waiting-challenge") {
         console.log("SASL: challenge ignored because state is not waiting-challenge");
