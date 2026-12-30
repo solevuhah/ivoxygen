@@ -2,6 +2,10 @@ name = "ivoxygen"
 main = "src/index.js"
 compatibility_date = "2026-12-30"
 
+[observability.logs]
+enabled = true
+invocation_logs = true
+
 [[durable_objects.bindings]]
 name = "BRIDGE"
 class_name = "IrcBridge"
