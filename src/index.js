@@ -288,7 +288,10 @@ export class IrcBridge extends DurableObject {
     try {
       while (this.running && generation === this.generation) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          this.statusText = "IRC закрыл TCP-соединение (EOF); выполняется переподключение";
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         let newline;
         while ((newline = buffer.indexOf("\n")) !== -1) {
@@ -305,6 +308,10 @@ export class IrcBridge extends DurableObject {
         this.socket = null;
         this.writer = null;
         this.reader = null;
+        if (this.running && !this.statusText.startsWith("IRC закрыл TCP-соединение") &&
+            !this.statusText.startsWith("Соединение потеряно:")) {
+          this.statusText = "IRC-соединение закрыто; выполняется переподключение";
+        }
         try { await socket.close(); } catch {}
         if (this.running) await this.scheduleReconnect();
       }
