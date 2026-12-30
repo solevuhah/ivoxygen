@@ -144,26 +144,29 @@ export default {
       }
       if (message.from?.is_bot) return new Response("OK");
 
-      const text = typeof message.text === "string" ? message.text : "";
-      const match = text.match(/^\/cc(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i);
-      if (!match) return new Response("OK");
+      // Forward every text message (and media caption) from allowed Telegram groups.
+      // Keep /cc compatibility, but it is no longer required.
+      const rawText = typeof message.text === "string"
+        ? message.text
+        : typeof message.caption === "string" ? message.caption : "";
+      if (!rawText.trim()) return new Response("OK");
+
+      const ccMatch = rawText.match(/^\/cc(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i);
+      const body = ccMatch ? (ccMatch[1] || "") : rawText;
+      if (!body.trim()) return new Response("OK");
 
       const sender = cleanText(
         message.from?.username
           ? message.from.username
           : [message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") || "Telegram",
       );
-      const outgoing = cleanText(`${sender}: ${match[1] || ""}`);
-      if (!match[1]?.trim()) {
-        ctx.waitUntil(telegramSend(env, "Использование: /cc текст сообщения"));
-        return new Response("OK");
-      }
+      const outgoing = cleanText(`${sender}: ${body}`);
 
       try {
         await bridge.start();
         const result = await bridge.sendToIrc(outgoing);
         if (!result.sent) {
-          ctx.waitUntil(telegramSend(env, "IRC пока не подключён. Попробуй ещё раз через несколько секунд."));
+          ctx.waitUntil(telegramSend(env, "IRC пока не подключён. Сообщение не отправлено; попробуй ещё раз позже."));
         }
       } catch (error) {
         console.error("Telegram → IRC error:", error);
@@ -455,18 +458,20 @@ export class IrcBridge extends DurableObject {
   }
 
   async sendToIrc(text) {
-    const now = Date.now();
-    if (!this.writer || !this.socket) return { sent: false };
-    if (now - this.lastSentAt < 700) {
-      return { sent: false, reason: "rate_limited" };
-    }
-    this.lastSentAt = now;
-
     const safe = cleanText(text);
-    for (const part of splitUtf8(safe, 330)) {
-      await this.writeRaw(`PRIVMSG ${IRC.channel} :${part}`);
-    }
-    return { sent: true };
+    const task = (this.sendQueue || Promise.resolve()).catch(() => {}).then(async () => {
+      if (!this.writer || !this.socket) return { sent: false };
+      const waitMs = Math.max(0, 700 - (Date.now() - this.lastSentAt));
+      if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (!this.writer || !this.socket) return { sent: false };
+      for (const part of splitUtf8(safe, 330)) {
+        await this.writeRaw(`PRIVMSG ${IRC.channel} :${part}`);
+      }
+      this.lastSentAt = Date.now();
+      return { sent: true };
+    });
+    this.sendQueue = task;
+    return task;
   }
 
   async scheduleReconnect() {
