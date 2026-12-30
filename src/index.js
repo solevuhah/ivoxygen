@@ -1,0 +1,368 @@
+import { connect } from "cloudflare:sockets";
+import { DurableObject } from "cloudflare:workers";
+
+const IRC = {
+  host: "irc.libera.chat",
+  port: 6667,
+  channel: "#629278487",
+  nick: "ivoxygen",
+  reconnectMs: 15_000,
+  rotateMs: 12 * 60_000,
+};
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+function cleanText(value) {
+  return String(value ?? "").replace(/[\r\n\0]/g, " ").trim();
+}
+
+function splitUtf8(text, maxBytes = 340) {
+  const parts = [];
+  let current = "";
+  for (const char of text) {
+    if (encoder.encode(current + char).length > maxBytes && current) {
+      parts.push(current);
+      current = "";
+    }
+    current += char;
+  }
+  if (current) parts.push(current);
+  return parts.length ? parts : [""];
+}
+
+async function telegramSend(env, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
+    throw new Error("Не заданы TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID");
+  }
+  const response = await fetch(
+    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        chat_id: env.TELEGRAM_CHAT_ID,
+        text: String(text).slice(0, 4000),
+        disable_web_page_preview: true,
+      }),
+    },
+  );
+  const result = await response.json();
+  if (!response.ok || !result.ok) {
+    throw new Error(`Telegram API: ${result.description || response.status}`);
+  }
+  return result;
+}
+
+async function setupWebhook(request, env) {
+  const required = [
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "TELEGRAM_WEBHOOK_SECRET",
+  ];
+  const missing = required.filter((key) => !env[key]);
+  if (missing.length) {
+    return json({
+      ok: false,
+      message: "Добавь недостающие настройки в Cloudflare Variables/Secrets.",
+      missing,
+    }, 500);
+  }
+
+  const webhookUrl = new URL("/telegram", request.url).toString();
+  const response = await fetch(
+    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        url: webhookUrl,
+        secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+        allowed_updates: ["message"],
+        drop_pending_updates: false,
+      }),
+    },
+  );
+  const result = await response.json();
+  if (!response.ok || !result.ok) {
+    return json({ ok: false, telegram: result }, 502);
+  }
+  return json({
+    ok: true,
+    message: "Webhook Telegram настроен. IRC-мост запущен.",
+    webhook: webhookUrl,
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const id = env.BRIDGE.idFromName("main");
+    const bridge = env.BRIDGE.get(id);
+
+    if (url.pathname === "/telegram" && request.method === "POST") {
+      const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+      if (!env.TELEGRAM_WEBHOOK_SECRET ||
+          suppliedSecret !== env.TELEGRAM_WEBHOOK_SECRET) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      let update;
+      try {
+        update = await request.json();
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+
+      const message = update.message;
+      if (!message || String(message.chat?.id) !== String(env.TELEGRAM_CHAT_ID)) {
+        return new Response("OK");
+      }
+      if (message.from?.is_bot) return new Response("OK");
+
+      const text = typeof message.text === "string" ? message.text : "";
+      const match = text.match(/^\/cc(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i);
+      if (!match) return new Response("OK");
+
+      const outgoing = cleanText(match[1] || "");
+      if (!outgoing) {
+        ctx.waitUntil(telegramSend(env, "Использование: /cc текст сообщения"));
+        return new Response("OK");
+      }
+
+      try {
+        await bridge.start();
+        const result = await bridge.sendToIrc(outgoing);
+        if (!result.sent) {
+          ctx.waitUntil(telegramSend(env, "IRC пока не подключён. Попробуй ещё раз через несколько секунд."));
+        }
+      } catch (error) {
+        console.error("Telegram → IRC error:", error);
+        ctx.waitUntil(telegramSend(env, "Не удалось отправить сообщение в IRC. Проверьте статус моста в Cloudflare."));
+      }
+      return new Response("OK");
+    }
+
+    if (url.pathname === "/health") {
+      const status = await bridge.status();
+      return json({ service: "ivoxygen-bridge", ...status });
+    }
+
+    if (url.pathname === "/" && request.method === "GET") {
+      try {
+        await bridge.start();
+        const webhook = await setupWebhook(request, env);
+        const webhookResult = await webhook.json();
+        const status = await bridge.status();
+        return new Response(`<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ivoxygen IRC ↔ Telegram</title>
+<style>
+body{font:16px system-ui;max-width:720px;margin:40px auto;padding:0 18px;background:#10151d;color:#e8edf4}
+main{background:#1b2430;padding:24px;border-radius:16px}code{color:#9bd1ff}
+.ok{color:#8ee0a1}.warn{color:#ffd27d}a{color:#9bd1ff}
+</style><main>
+<h1>ivoxygen IRC ↔ Telegram</h1>
+<p class="${webhookResult.ok ? "ok" : "warn"}">${webhookResult.ok ? "Webhook Telegram настроен." : "Webhook не настроен."}</p>
+<p>IRC: <code>irc.libera.chat:6667</code> — <code>#629278487</code></p>
+<p>Ник: <code>ivoxygen</code></p>
+<p>Команда из Telegram: <code>/cc текст сообщения</code></p>
+<p>Проверка состояния: <a href="/health">/health</a></p>
+<pre>${JSON.stringify({ webhook: webhookResult, irc: status }, null, 2).replaceAll("<","&lt;")}</pre>
+<p>Если страница сообщает об ошибке, проверь Secrets и Variables в настройках Worker.</p>
+</main></html>`, {
+          status: webhookResult.ok ? 200 : 500,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      } catch (error) {
+        console.error("Setup error:", error);
+        return json({ ok: false, error: String(error) }, 500);
+      }
+    }
+
+    return new Response("ivoxygen IRC ↔ Telegram bridge. Open / to initialize.", {
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  },
+};
+
+export class IrcBridge extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ctx = ctx;
+    this.env = env;
+    this.socket = null;
+    this.writer = null;
+    this.reader = null;
+    this.running = false;
+    this.connecting = false;
+    this.lastSentAt = 0;
+    this.generation = 0;
+    this.statusText = "Ожидание запуска";
+  }
+
+  async status() {
+    return {
+      irc_server: `${IRC.host}:${IRC.port}`,
+      channel: IRC.channel,
+      nick: IRC.nick,
+      status: this.statusText,
+      connected: Boolean(this.socket && this.writer),
+    };
+  }
+
+  async start() {
+    if (this.running || this.connecting) return this.status();
+    this.running = true;
+    await this.openConnection();
+    return this.status();
+  }
+
+  async openConnection() {
+    if (!this.running || this.connecting) return;
+    this.connecting = true;
+    const generation = ++this.generation;
+    this.statusText = "Подключение к IRC…";
+
+    try {
+      const socket = connect(
+        { hostname: IRC.host, port: IRC.port },
+        { secureTransport: "off", allowHalfOpen: false },
+      );
+      await socket.opened;
+      if (generation !== this.generation || !this.running) {
+        await socket.close();
+        return;
+      }
+
+      this.socket = socket;
+      this.writer = socket.writable.getWriter();
+      this.reader = socket.readable.getReader();
+
+      await this.writeRaw(`NICK ${IRC.nick}`);
+      await this.writeRaw(`USER ${IRC.nick} 0 * :Telegram IRC bridge`);
+      this.statusText = "TCP подключён, ожидается IRC welcome";
+      await this.ctx.storage.setAlarm(Date.now() + IRC.rotateMs);
+
+      this.ctx.waitUntil(this.readLoop(socket, this.reader, generation));
+    } catch (error) {
+      console.error("IRC connect error:", error);
+      this.statusText = `Ошибка подключения: ${String(error).slice(0, 180)}`;
+      await this.scheduleReconnect();
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  async writeRaw(line) {
+    if (!this.writer) throw new Error("IRC writer is not ready");
+    await this.writer.write(encoder.encode(`${line}\r\n`));
+  }
+
+  async readLoop(socket, reader, generation) {
+    let buffer = "";
+    try {
+      while (this.running && generation === this.generation) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline).replace(/\r$/, "");
+          buffer = buffer.slice(newline + 1);
+          await this.handleIrcLine(line);
+        }
+      }
+    } catch (error) {
+      console.error("IRC read error:", error);
+      this.statusText = `Соединение потеряно: ${String(error).slice(0, 140)}`;
+    } finally {
+      if (generation === this.generation) {
+        this.socket = null;
+        this.writer = null;
+        this.reader = null;
+        try { await socket.close(); } catch {}
+        if (this.running) await this.scheduleReconnect();
+      }
+    }
+  }
+
+  async handleIrcLine(line) {
+    if (line.startsWith("PING ")) {
+      await this.writeRaw(`PONG ${line.slice(5)}`);
+      return;
+    }
+
+    const welcome = line.match(/^:\S+\s+001\s+/);
+    if (welcome) {
+      this.statusText = "Подключено к IRC";
+      await this.writeRaw(`JOIN ${IRC.channel}`);
+      return;
+    }
+
+    if (/^\S+\s+433\s/.test(line) || /^:\S+\s+433\s/.test(line)) {
+      await this.writeRaw(`NICK ${IRC.nick}_`);
+      return;
+    }
+
+    const parsed = line.match(/^:([^! ]+)(?:![^ ]*)?\s+PRIVMSG\s+(\S+)\s+:(.*)$/);
+    if (!parsed) return;
+
+    const nick = parsed[1];
+    const target = parsed[2];
+    const text = cleanText(parsed[3]);
+    if (target.toLowerCase() !== IRC.channel.toLowerCase()) return;
+    if (nick.toLowerCase() === IRC.nick.toLowerCase() || !text) return;
+
+    try {
+      await telegramSend(this.env, `[IRC] ${nick}: ${text}`);
+    } catch (error) {
+      console.error("IRC → Telegram error:", error);
+    }
+  }
+
+  async sendToIrc(text) {
+    const now = Date.now();
+    if (!this.writer || !this.socket) return { sent: false };
+    if (now - this.lastSentAt < 700) {
+      return { sent: false, reason: "rate_limited" };
+    }
+    this.lastSentAt = now;
+
+    const safe = cleanText(text);
+    for (const part of splitUtf8(safe, 330)) {
+      await this.writeRaw(`PRIVMSG ${IRC.channel} :${part}`);
+    }
+    return { sent: true };
+  }
+
+  async scheduleReconnect() {
+    if (!this.running) return;
+    try {
+      await this.ctx.storage.setAlarm(Date.now() + IRC.reconnectMs);
+    } catch (error) {
+      console.error("Could not schedule IRC reconnect:", error);
+    }
+  }
+
+  async alarm() {
+    if (!this.running) return;
+    const oldSocket = this.socket;
+    this.generation++;
+    this.socket = null;
+    this.writer = null;
+    this.reader = null;
+    if (oldSocket) {
+      try { await oldSocket.close(); } catch {}
+    }
+    this.connecting = false;
+    await this.openConnection();
+  }
+}
