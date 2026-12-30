@@ -148,8 +148,13 @@ export default {
       const match = text.match(/^\/cc(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]+))?$/i);
       if (!match) return new Response("OK");
 
-      const outgoing = cleanText(match[1] || "");
-      if (!outgoing) {
+      const sender = cleanText(
+        message.from?.username
+          ? message.from.username
+          : [message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") || "Telegram",
+      );
+      const outgoing = cleanText(`${sender}: ${match[1] || ""}`);
+      if (!match[1]?.trim()) {
         ctx.waitUntil(telegramSend(env, "Использование: /cc текст сообщения"));
         return new Response("OK");
       }
@@ -440,10 +445,12 @@ export class IrcBridge extends DurableObject {
     if (target.toLowerCase() !== IRC.channel.toLowerCase()) return;
     if (nick.toLowerCase() === IRC.nick.toLowerCase() || !text) return;
 
+    console.log("IRC channel message received; forwarding to Telegram", { nick, target });
     try {
       await telegramSend(this.env, `[IRC] ${nick}: ${text}`);
+      console.log("IRC → Telegram: message forwarded successfully");
     } catch (error) {
-      console.error("IRC → Telegram error:", error);
+      console.error("IRC → Telegram error:", String(error));
     }
   }
 
