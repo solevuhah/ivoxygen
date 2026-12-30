@@ -152,7 +152,7 @@ export default {
 
     if (url.pathname === "/health") {
       const status = await bridge.status();
-      return json({ service: "ivoxygen-bridge", ...status });
+      return json({ service: "ivoxygen", ...status });
     }
 
     if (url.pathname === "/" && request.method === "GET") {
@@ -353,7 +353,9 @@ export class IrcBridge extends DurableObject {
   }
 
   async alarm() {
-    if (!this.running) return;
+    // An alarm may wake a newly-instantiated Durable Object. In-memory flags
+    // are not durable, so this always-active bridge must resume on every alarm.
+    this.running = true;
     const oldSocket = this.socket;
     this.generation++;
     this.socket = null;
