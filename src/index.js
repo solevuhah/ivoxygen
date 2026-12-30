@@ -38,27 +38,43 @@ function splitUtf8(text, maxBytes = 340) {
   return parts.length ? parts : [""];
 }
 
+function telegramChatIds(env) {
+  return [...new Set(
+    [env.TELEGRAM_CHAT_ID, env.TELEGRAM_CHAT_ID2]
+      .map((id) => String(id ?? "").trim())
+      .filter(Boolean),
+  )];
+}
+
 async function telegramSend(env, text) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
-    throw new Error("Не заданы TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID");
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    throw new Error("Не задан TELEGRAM_BOT_TOKEN");
   }
-  const response = await fetch(
-    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        chat_id: env.TELEGRAM_CHAT_ID,
-        text: String(text).slice(0, 4000),
-        disable_web_page_preview: true,
-      }),
-    },
-  );
-  const result = await response.json();
-  if (!response.ok || !result.ok) {
-    throw new Error(`Telegram API: ${result.description || response.status}`);
+  const chatIds = telegramChatIds(env);
+  if (!chatIds.length) {
+    throw new Error("Не задан TELEGRAM_CHAT_ID");
   }
-  return result;
+
+  const results = await Promise.all(chatIds.map(async (chatId) => {
+    const response = await fetch(
+      `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: String(text).slice(0, 4000),
+          disable_web_page_preview: true,
+        }),
+      },
+    );
+    const result = await response.json();
+    if (!response.ok || !result.ok) {
+      throw new Error(`Telegram chat ${chatId}: ${result.description || response.status}`);
+    }
+    return result;
+  }));
+  return results;
 }
 
 async function setupWebhook(request, env) {
@@ -122,7 +138,8 @@ export default {
       }
 
       const message = update.message;
-      if (!message || String(message.chat?.id) !== String(env.TELEGRAM_CHAT_ID)) {
+      const allowedChatIds = telegramChatIds(env);
+      if (!message || !allowedChatIds.includes(String(message.chat?.id))) {
         return new Response("OK");
       }
       if (message.from?.is_bot) return new Response("OK");
