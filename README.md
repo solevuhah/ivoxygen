@@ -50,14 +50,14 @@ Cloudflare ограничивает период, в течение которо
 2. Убедитесь, что в корне находятся `wrangler.toml`, `package.json` и папка `src`.
 3. В Cloudflare откройте **Workers & Pages → Create application → GitHub**.
 4. Подключите GitHub, выберите репозиторий `solevuhah/ivoxygen`.
-5. Укажите корневую директорию проекта `/`. Имя Worker должно совпадать с `ivoxygen-bridge` из `wrangler.toml`.
+5. Укажите корневую директорию проекта `/`. Имя Worker: `ivoxygen` (совпадает с `name` в `wrangler.toml`).
 6. Сохраните конфигурацию и выполните Deploy. Если Cloudflare попросит build command, используйте `npx wrangler deploy`; локально Node.js устанавливать не требуется, сборка выполняется в инфраструктуре Cloudflare.
 
 После подключения GitHub Cloudflare сможет автоматически собирать и публиковать новые версии при новых коммитах.
 
 ## Секреты и переменные Cloudflare
 
-Откройте Worker **ivoxygen-bridge → Settings → Variables and Secrets**.
+Откройте Worker **ivoxygen → Settings → Variables and Secrets**.
 
 Добавьте как **Secrets**:
 
